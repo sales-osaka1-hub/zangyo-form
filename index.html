@@ -50,6 +50,15 @@
   .loading{text-align:center;color:var(--sub);padding:28px 0;font-size:14px;}
   .foot{margin-top:18px;text-align:center;color:#8893a0;font-size:11.5px;line-height:1.7;}
   .reload{color:var(--brand);text-decoration:underline;cursor:pointer;}
+  .ovl{position:fixed;inset:0;background:rgba(15,25,45,.55);display:none;align-items:center;justify-content:center;padding:16px;z-index:50;}
+  .ovl.open{display:flex;}
+  .dlg{background:#fff;border-radius:14px;max-width:420px;width:100%;padding:20px 18px 16px;box-shadow:0 10px 30px rgba(0,0,0,.3);border-top:6px solid var(--note);}
+  .dlg h2{margin:0 0 10px;font-size:19px;color:var(--note);line-height:1.4;}
+  .dlg p{margin:0 0 10px;font-size:14px;line-height:1.7;}
+  .dlg .dlgbtns{display:flex;gap:10px;margin-top:16px;}
+  .dlg button{flex:1;padding:13px 8px;font-size:16px;font-weight:800;border-radius:10px;cursor:pointer;}
+  .dlg .back{background:var(--brand);color:#fff;border:1px solid var(--brand);}
+  .dlg .go{background:#fff;color:var(--sub);border:1px solid var(--line);}
 </style>
 </head>
 <body>
@@ -143,6 +152,19 @@
   </div>
 </div>
 
+<!-- 予定の二重登録（実績報告の押し間違い）確認ダイアログ -->
+<div class="ovl" id="dupOvl">
+  <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dupTitle">
+    <h2 id="dupTitle">実績報告ではありませんか？</h2>
+    <p id="dupText"></p>
+    <p>残業が終わった報告は、<b>「戻る」</b>を押してから画面上部の<b>「② 実績報告」</b>で行ってください。</p>
+    <div class="dlgbtns">
+      <button type="button" class="back" id="dupBack" onclick="dupClose()">戻る</button>
+      <button type="button" class="go" id="dupGo" onclick="dupProceed()">予定登録</button>
+    </div>
+  </div>
+</div>
+
 <script>
 var API='https://script.google.com/macros/s/AKfycbwAXZ3p1LWGjM_SMngdk0bqmkvmW8GDRY0SzriiiiQwXNYxrrHZtfcgZGK1fZuKTbrVjA/exec';
 var R=null;
@@ -213,10 +235,58 @@ function doPlan(){
   if(!dept||!mgr||!name||!sd||!ed||!st||!et){setMsg('p_msg','err','未入力の必須項目があります。');return;}
   if(ed<sd){setMsg('p_msg','err','終了日は開始日以降にしてください。');return;}
   lsSet('ot_dept',dept);lsSet('ot_mgr',mgr);lsSet('ot_name',name);
+  var p={action:'plan',dept:dept,mgr:mgr,name:name,startD:sd,endD:ed,startT:st,endT:et,task:task};
+  var prev=planFind(dept,name,sd);
+  if(prev){dupOpen(p,prev);return;}
+  sendPlan(p);
+}
+
+// ---- 予定の二重登録チェック（この端末・ブラウザで登録した履歴と照合）----
+var PLAN_KEEP_MS=14*86400000;
+var dupPending=null;
+function planLog(){
+  var a=[];try{a=JSON.parse(lsGet('ot_plans')||'[]')||[];}catch(e){a=[];}
+  var now=Date.now();
+  return a.filter(function(x){return x&&x.ts&&now-x.ts<PLAN_KEEP_MS;});
+}
+function planFind(dept,name,sd){
+  var a=planLog(),hit=null;
+  a.forEach(function(x){
+    if(x.d===dept&&x.n===name&&x.sd<=sd&&sd<=x.ed){if(!hit||x.ts>hit.ts)hit=x;}
+  });
+  return hit;
+}
+function planRemember(p){
+  var a=planLog();
+  a.push({d:p.dept,n:p.name,sd:p.startD,ed:p.endD,ts:Date.now()});
+  lsSet('ot_plans',JSON.stringify(a.slice(-50)));
+}
+function mdStr(iso){var q=iso.split('-');return Number(q[1])+'/'+Number(q[2]);}
+function tsStr(ts){var d=new Date(ts);return (d.getMonth()+1)+'/'+d.getDate()+' '+d.getHours()+':'+('0'+d.getMinutes()).slice(-2);}
+function dupOpen(p,prev){
+  dupPending=p;
+  document.getElementById('dupText').textContent=p.name+'さんの '+mdStr(p.startD)+' の残業予定は、'+tsStr(prev.ts)+' に登録済みです。';
+  document.getElementById('dupOvl').classList.add('open');
+  document.getElementById('dupBack').focus();
+}
+function dupClose(){
+  dupPending=null;
+  document.getElementById('dupOvl').classList.remove('open');
+}
+function dupProceed(){
+  var p=dupPending;dupClose();
+  if(p) sendPlan(p);
+}
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape'&&document.getElementById('dupOvl').classList.contains('open')) dupClose();
+});
+
+function sendPlan(p){
   var btn=document.getElementById('p_btn');btn.disabled=true;var old=btn.textContent;btn.textContent='送信中…';clrMsg('p_msg');
-  post({action:'plan',dept:dept,mgr:mgr,name:name,startD:sd,endD:ed,startT:st,endT:et,task:task})
+  post(p)
    .then(function(j){
      if(j&&j.ok){setMsg('p_msg','ok','予定を登録しました'+(j.count?'（'+j.count+'日分）':'')+'。お疲れさまです。');
+       planRemember(p);
        document.getElementById('p_task').value='';}
      else{setMsg('p_msg','err',(j&&j.msg)||'登録に失敗しました。もう一度お試しください。');}
    })
